@@ -81,7 +81,9 @@ Exit codes: `0` signed in, `1` error, `2` `--no-wait`, `3` denied, `4` expired, 
 ## Using the login from code
 
 Access tokens last 24 hours. The CLI refreshes them for you when you call `algohash token` or
-`algohash headers`. A login lasts 60 days from the last use.
+`algohash headers`. A login lasts 5 days from the Face ID approval; using it does not extend it.
+After that `algohash login` asks for Face ID again (a terminal you approved before also pushes the
+request to your phone).
 
 ```bash
 export ALGOHASH_STUDIO_KEY="$(npx @algohash/mcp token studio)"

@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.3.1 — 2026-12-14
+
+- A terminal login now lasts 5 days from the Face ID approval (server rule); refreshing does not
+  extend it. `algohash status` shows the end time; the docs say so.
+- When a login has run out, `algohash mcp`, `token` and `headers` say to run `algohash login`.
+
 ## 0.3.0 — 2026-12-14
 
 One command signs in every agent (TypeScript CLI; no API changes).

@@ -20,7 +20,7 @@ import { shouldOpenBrowser, openBrowser } from "./browser.js";
 import { runProxy } from "./proxy.js";
 import { AGENTS, setupAgent, printable, type Agent } from "./setup.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 const SERVER_LABEL: Record<string, string> = { studio: "Studio MCP", team: "Team MCP", voice: "Voice MCP" };
 
 interface Flags { _: string[]; base?: string; servers?: string[]; store?: "auto" | StoreKind; qr: boolean; forceQr: boolean; browser?: boolean; wait: boolean; timeout?: number; json: boolean; show: boolean; help: boolean; open: boolean; print: boolean; scope?: string }
@@ -292,7 +292,13 @@ async function freshToken(server: string, s: { session: Session; secret: Secret 
   const cur = s.secret.tokens[server];
   if (!cur) throw new AlgoHashError(`this login does not cover "${server}" (it covers ${Object.keys(s.secret.tokens).join(", ")})`, { code: "no_such_server" });
   if (!force && cur.expires_at - Date.now() > 120_000) return cur.access_token;
-  const t = await refreshTokens(s.session.base, s.secret.refresh_token);
+  let t: TokenSet;
+  try { t = await refreshTokens(s.session.base, s.secret.refresh_token); }
+  catch (e) {
+    // invalid_grant = the 5-day login ran out (or this terminal was disconnected): Face ID again.
+    if (e instanceof AlgoHashError && e.code === "invalid_grant") throw new AlgoHashError("this terminal's login has ended (logins last 5 days). Run: algohash login", { code: "login_expired" });
+    throw e;
+  }
   const secret = secretFrom(t, s.secret);
   saveLogin(sessionFrom(s.session.base, t, secret), secret, s.session.store);
   s.session = loadSession() || s.session;
@@ -316,7 +322,7 @@ async function status(f: Flags): Promise<number> {
     ui.kv([
       ["Account", session.account_label], ["Server", session.base], ["Servers", serverNames(Object.keys(session.servers))],
       ["Access", session.scopes.filter((x) => x !== "spend").join(", ")], ["Spending", session.spend ? ui.p.amber("on") : ui.p.green("off")],
-      ["Saved to", storeLabel(session.store)], ["Stays signed in", `until ${new Date(session.refresh_expires_at).toISOString().slice(0, 10)} (renews on use)`],
+      ["Saved to", storeLabel(session.store)], ["Signed in until", `${new Date(session.refresh_expires_at).toISOString().slice(0, 16).replace("T", " ")} UTC, then Face ID again`],
     ]);
     ui.blank();
   } else {
