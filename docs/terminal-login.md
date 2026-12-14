@@ -1,36 +1,54 @@
 # Terminal login
 
-Sign a terminal in to AlgoHash with your phone. There is no key to copy: you check a short code,
-approve with Face ID in AlgoHash, and the CLI stores the login for you.
+Sign a terminal in to AlgoHash with one command. There is no key to copy: your browser opens,
+you check a short code, approve with Face ID or Touch ID (your passkey), and the CLI stores the
+login for you. It works like `gcloud auth login`.
 
 ```bash
 npx @algohash/mcp login
 ```
 
-Terminal login covers the **Studio MCP** (`/mcp/studio`) and **Team MCP** (`/mcp/team`) servers.
-One login gives the terminal one key for each server. Static `smk_` / `tmk_` keys and the OAuth
-connector flow for Claude and ChatGPT keep working as before; terminal login is a third way, for
-terminals and scripts.
+Terminal login covers every AlgoHash MCP server: **Studio** (`/mcp/studio`), **Team** (`/mcp/team`)
+and **Voice** (`/mcp/voice`, when your account can use it). One login gives the terminal one key
+for each server. Static `smk_` / `tmk_` / `vmk_` keys and the OAuth connector flow for Claude and
+ChatGPT keep working as before.
 
 ## What you see
 
-In the terminal:
+On a computer with a browser:
 
-1. A QR code and the link `https://console.algohash.ai/mcp/device`. Open it on your phone.
-2. An 8-letter code in a box (`XXXX-XXXX`, letters only).
-3. "Approve with Face ID in AlgoHash", then a live status line with the time left (10 minutes).
+1. The terminal opens your default browser at `https://console.algohash.ai/mcp/device?code=…`
+   and shows the same link in case it did not open.
+2. Sign in to AlgoHash in that browser if you are not already.
+3. The page **Let this terminal sign in?** shows the code to match, the app, the machine name
+   (marked "not verified"), where the request came from, the servers and your account.
+   Switches: **Read** (always on), **Edit** (on), **Spend HWT** (off).
+4. **Approve with Face ID**: the passkey prompt (Touch ID, Face ID, Windows Hello, or your phone)
+   unlocks it. The page then says the terminal is signed in; go back to the terminal.
 
-On the phone, after you sign in to AlgoHash if needed:
-
-- The page **Let this terminal sign in?** with the code to match, the app, the machine name
-  (marked "not verified"), where the request came from (country and masked address), the servers
-  and your account.
-- Switches: **Read** (always on), **Edit** (on), **Spend HWT** (off).
-- **Approve with Face ID** or **Deny**.
+Over SSH, in CI, on Linux without a display, or with `--no-browser`, the terminal shows a QR code
+and the link instead: open it on your phone and approve there. `--qr` shows the QR code in browser
+mode too.
 
 When you approve, the terminal shows the account (masked), the servers, the access you gave and
 where the login is saved: macOS Keychain, the system keyring, or
 `~/.config/algohash/credentials.json` (mode `0600`).
+
+## Every agent on this computer
+
+```bash
+npx @algohash/mcp setup
+```
+
+`setup` adds `algohash-studio`, `algohash-team` and `algohash-voice` to each coding agent it finds:
+Claude Code (through `claude mcp add-json`, user scope), Codex (`~/.codex/config.toml`), Cursor
+(`~/.cursor/mcp.json`) and Gemini CLI (`~/.gemini/settings.json`). Name agents to pick them
+(`algohash setup claude codex`); `--print` prints the block for any other agent.
+
+Each entry runs `algohash mcp <server>`: a local stdio MCP server that forwards to AlgoHash with
+this terminal's login and refreshes the 24-hour token itself. No key is written into any agent's
+config, and one `algohash logout` disconnects every agent at once. A config file is changed only
+when its agent is installed (or named); the old file is kept once as `<file>.algohash.bak`.
 
 ## Spending
 
@@ -42,18 +60,20 @@ approval, as described in [approvals.md](approvals.md).
 
 | Command | What it does |
 |---|---|
-| `algohash login` | Sign this terminal in |
+| `algohash login` | Sign this terminal in (opens your browser) |
+| `algohash setup [agents]` | Add the servers to Claude Code, Codex, Cursor, Gemini CLI |
+| `algohash mcp <studio\|team\|voice>` | stdio MCP server for an agent, signed in with this login |
 | `algohash status` | Show the login (`--json` for scripts) |
 | `algohash logout` | Sign out and revoke this terminal's keys |
-| `algohash token <studio\|team>` | Print a fresh access token. Only when piped, or with `--show` |
-| `algohash headers <studio\|team>` | Print `{"Authorization":"Bearer …"}` for an MCP client's headers helper |
+| `algohash token <studio\|team\|voice>` | Print a fresh access token. Only when piped, or with `--show` |
+| `algohash headers <studio\|team\|voice>` | Print `{"Authorization":"Bearer …"}` for an MCP client's headers helper |
 
 Without a global install, put `npx @algohash/mcp` in front of each command.
 
-Login flags: `--servers studio,team`, `--no-qr`, `--no-wait`, `--timeout <sec>`,
+Login flags: `--servers studio,team,voice`, `--no-browser`, `--browser`, `--qr`, `--no-qr`, `--no-wait`, `--timeout <sec>`,
 `--store auto|keychain|secret-service|file`.
 
-Environment: `ALGOHASH_BASE_URL`, `ALGOHASH_CONFIG_DIR`, `ALGOHASH_CREDENTIALS_FILE`, `NO_COLOR`,
+Environment: `ALGOHASH_BASE_URL`, `ALGOHASH_NO_BROWSER=1`, `ALGOHASH_CONFIG_DIR`, `ALGOHASH_CREDENTIALS_FILE`, `NO_COLOR`,
 `ALGOHASH_ASCII=1`, `ALGOHASH_QR=full|half` (QR size), `ALGOHASH_BANNER=0` (no big logo), `CI`.
 
 Exit codes: `0` signed in, `1` error, `2` `--no-wait`, `3` denied, `4` expired, `130` Ctrl-C.

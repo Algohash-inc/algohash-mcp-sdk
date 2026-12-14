@@ -87,7 +87,7 @@ then keep it in an environment variable. Never hard-code it.
 export ALGOHASH_STUDIO_KEY="smk_..."
 ```
 
-Working in a terminal? Sign in with your phone instead of copying a key. Spending stays off until you turn it on. [How terminal login works →](docs/terminal-login.md)
+Working in a terminal? `algohash login` opens your browser: approve with Face ID or Touch ID instead of copying a key, then `algohash setup` connects Claude Code, Codex, Cursor and Gemini CLI. Spending stays off until you turn it on. [How terminal login works →](docs/terminal-login.md)
 
 ```bash
 npx @algohash/mcp login

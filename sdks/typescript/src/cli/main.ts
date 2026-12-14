@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // algohash — sign a terminal in to the AlgoHash MCP servers.
 //
-//   algohash login      show a code + QR, approve on your phone with Face ID, come back signed in
+//   algohash login      opens your browser (or shows a code + QR), approve with Face ID, come back signed in
 //   algohash status     who this terminal is signed in as, and what it may do
 //   algohash logout     disconnect this terminal (server side too)
 //   algohash token <server>     print a fresh access token for scripts (stdout only when piped or --show)
 //   algohash headers <server>   print {"Authorization":"Bearer …"} for MCP clients that take a headers helper
+//   algohash mcp <server>       stdio MCP server for any local agent, signed in with this login (refreshes itself)
+//   algohash setup [agents]     add the servers to Claude Code, Codex, Cursor and Gemini CLI on this computer
 //
 // No password is typed here and no token is printed during login.
 import os from "node:os";
@@ -14,13 +16,19 @@ import { baseUrl, startDevice, pollDevice, refreshTokens, revokeTokens, type Tok
 import { encodeQr, renderQr, qrRows } from "./qr.js";
 import { saveLogin, loadSession, loadSecret, clearLogin, storeLabel, type Secret, type Session, type StoreKind } from "./store.js";
 import { detectCaps, Screen, clock } from "./ui.js";
+import { shouldOpenBrowser, openBrowser } from "./browser.js";
+import { runProxy } from "./proxy.js";
+import { AGENTS, setupAgent, printable, type Agent } from "./setup.js";
 
-const VERSION = "0.2.1";
+const VERSION = "0.3.0";
 const SERVER_LABEL: Record<string, string> = { studio: "Studio MCP", team: "Team MCP", voice: "Voice MCP" };
 
-interface Flags { _: string[]; base?: string; servers?: string[]; store?: "auto" | StoreKind; qr: boolean; wait: boolean; timeout?: number; json: boolean; show: boolean; help: boolean; open: boolean }
+interface Flags { _: string[]; base?: string; servers?: string[]; store?: "auto" | StoreKind; qr: boolean; forceQr: boolean; browser?: boolean; wait: boolean; timeout?: number; json: boolean; show: boolean; help: boolean; open: boolean; print: boolean; scope?: string }
+// Login asks for every server; a server without Voice (or an account without it) still signs in to the rest.
+const ALL_SERVERS = ["studio", "team", "voice"];
+const BASE_SERVERS = ["studio", "team"];
 function parseArgs(argv: string[]): Flags {
-  const f: Flags = { _: [], qr: true, wait: true, json: false, show: false, help: false, open: false };
+  const f: Flags = { _: [], qr: true, forceQr: false, wait: true, json: false, show: false, help: false, open: false, print: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) throw new AlgoHashError(`${a} needs a value`, { code: "bad_args" }); return v; };
@@ -29,6 +37,11 @@ function parseArgs(argv: string[]): Flags {
     else if (a === "--servers") f.servers = val().split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--store") { const v = val(); if (!["auto", "keychain", "secret-service", "file"].includes(v)) throw new AlgoHashError("--store is auto, keychain, secret-service or file", { code: "bad_args" }); f.store = v as Flags["store"]; }
     else if (a === "--no-qr") f.qr = false;
+    else if (a === "--qr") f.forceQr = true;
+    else if (a === "--browser") f.browser = true;
+    else if (a === "--no-browser" || a === "--no-launch-browser") f.browser = false;
+    else if (a === "--print") f.print = true;
+    else if (a === "--scope") { const v = val(); if (!["user", "project", "local"].includes(v)) throw new AlgoHashError("--scope is user, project or local", { code: "bad_args" }); f.scope = v; }
     else if (a === "--no-wait") f.wait = false;
     else if (a === "--timeout") f.timeout = Math.max(5, Number(val()) || 0);
     else if (a === "--json") f.json = true;
@@ -42,18 +55,25 @@ function parseArgs(argv: string[]): Flags {
 const HELP = `algohash ${VERSION}
 
 Usage
-  algohash login [--servers studio,team] [--no-qr] [--no-wait] [--timeout <sec>] [--store auto|keychain|file]
+  algohash login [--servers studio,team,voice] [--no-browser] [--qr] [--no-wait] [--timeout <sec>] [--store auto|keychain|file]
+  algohash setup [claude] [codex] [cursor] [gemini] [--print] [--scope user|project|local]
   algohash status [--json]
   algohash logout
-  algohash token <studio|team>      fresh access token, for scripts (prints only when piped, or with --show)
-  algohash headers <studio|team>    {"Authorization":"Bearer …"} for an MCP client's headers helper
+  algohash mcp <studio|team|voice>      stdio MCP server for an agent, signed in with this login
+  algohash token <studio|team|voice>    fresh access token, for scripts (prints only when piped, or with --show)
+  algohash headers <studio|team|voice>  {"Authorization":"Bearer …"} for an MCP client's headers helper
 
-Login shows a short code and a QR code. Open it on your phone, check the code matches,
-approve with Face ID in AlgoHash. Spending stays off until you turn it on in AlgoHash.
+Login opens your browser at AlgoHash. Sign in if asked, check the code matches, approve with
+Face ID or Touch ID. Over SSH, in CI or with --no-browser it shows a link and a QR code for your
+phone instead. Spending stays off until you turn it on in AlgoHash.
+
+Setup adds algohash-studio / -team / -voice to every agent it finds here (or the ones you name).
+Each runs "algohash mcp <server>": one login, every agent, no keys in config files.
 
 Environment
   ALGOHASH_BASE_URL       server to sign in to (default https://console.algohash.ai)
   ALGOHASH_CONFIG_DIR     where session.json / credentials.json live
+  ALGOHASH_NO_BROWSER=1   never open a browser (same as --no-browser)
   NO_COLOR, ALGOHASH_ASCII=1    plain output
   ALGOHASH_QR=full|half   force the login QR size
   ALGOHASH_BANNER=0       small header instead of the big logo
@@ -88,13 +108,40 @@ async function login(f: Flags): Promise<number> {
   const ci = !!process.env.CI;
 
   let d: DeviceStart;
+  const ask = (resources?: string[]) => startDevice(base, { clientName: "AlgoHash CLI", machine: machineName(), platform: platformName(), resources, loginHint: prevSecret?.login_hint });
   try {
-    d = await startDevice(base, { clientName: "AlgoHash CLI", machine: machineName(), platform: platformName(), resources: f.servers, loginHint: prevSecret?.login_hint });
+    try { d = await ask(f.servers ?? ALL_SERVERS); }
+    catch (e) {
+      // An older server knows only Studio + Team: ask again for those.
+      if (f.servers || !(e instanceof AlgoHashError) || e.code !== "invalid_target") throw e;
+      d = await ask(BASE_SERVERS);
+    }
   } catch (e) { return die(ui, e); }
   const deadline = Date.now() + Math.min(d.expires_in, f.timeout ?? d.expires_in) * 1000;
   const pushed = !!d.algohash?.pushed;
 
-  if (ui.interactive) {
+  // Like `gcloud auth login`: open the approval page in this computer's browser. Face ID / Touch ID there.
+  // Remote sessions, CI and --no-browser keep the phone flow (QR + link).
+  const choice = shouldOpenBrowser({ force: f.browser, tty: ui.interactive });
+  const inBrowser = choice.open && await openBrowser(d.verification_uri_complete, base);
+
+  if (ui.interactive && inBrowser) {
+    const showQr = f.forceQr && f.qr && ui.caps.unicode && ui.caps.color;
+    const qrLines = showQr ? renderQr(encodeQr(d.verification_uri_complete, { ecc: "L" }), { indent: "     ", mode: "full" }) : [];
+    ui.header("MCP login", 14 + qrLines.length);
+    ui.mark();
+    ui.step(1, "Your browser opened to sign you in", "If it did not, open this link:");
+    ui.line(`     ${p.blue(d.verification_uri_complete)}`);
+    ui.blank();
+    for (const l of qrLines) ui.line(l);
+    if (qrLines.length) ui.blank();
+    ui.step(2, "Check the code matches");
+    ui.blank();
+    ui.codeBox(d.user_code);
+    ui.blank();
+    ui.step(3, "Approve with Face ID or Touch ID", "Your passkey unlocks it. No password is typed here.");
+    ui.blank();
+  } else if (ui.interactive) {
     // Full-size QR (backgrounds only) scans on every terminal. Half size uses ▀ glyphs for mixed
     // cells, which stretch when the terminal adds line spacing, so it is only the last resort.
     // Layouts, first that fits:
@@ -141,6 +188,7 @@ async function login(f: Flags): Promise<number> {
     }
   } else {
     ui.line("AlgoHash MCP login");
+    if (inBrowser) ui.line("Your browser opened. Approve there with Face ID or Touch ID.");
     ui.line(`Open: ${d.verification_uri_complete}`);
     ui.line(`Code: ${d.user_code}`);
   }
@@ -155,7 +203,9 @@ async function login(f: Flags): Promise<number> {
   process.once("SIGINT", onSig);
   let seen: "waiting" | "opened" = "waiting";
   let interval = d.interval;
-  const text = () => (seen === "opened" ? "Opened on your phone. Waiting for Face ID…".replace("…", ui.caps.unicode ? "…" : "...") : `Waiting for your phone${ui.caps.unicode ? "…" : "..."}`);
+  const ell = ui.caps.unicode ? "…" : "...";
+  const where = inBrowser ? "browser" : "phone";
+  const text = () => (seen === "opened" ? `Opened in your ${where}. Waiting for Face ID${ell}` : `Waiting for your ${where}${ell}`);
   const tick = ui.interactive ? setInterval(() => ui.status(text(), `expires in ${clock(deadline - Date.now())}`), 1000) : null;
   ui.status(ui.interactive ? text() : "Waiting for approval...", ui.interactive ? `expires in ${clock(deadline - Date.now())}` : "");
   let tokens: TokenSet | null = null;
@@ -177,7 +227,7 @@ async function login(f: Flags): Promise<number> {
       if (r.status === "expired") { end = "expired"; break; }
       if (r.status === "slow_down") { interval = r.interval; await sleep(interval * 1000); continue; }
       const changed = r.status !== seen;
-      if (changed) { seen = r.status; ui.status(ui.interactive ? text() : seen === "opened" ? "Opened on phone." : "Waiting for approval...", ui.interactive ? `expires in ${clock(deadline - Date.now())}` : ""); }
+      if (changed) { seen = r.status; ui.status(ui.interactive ? text() : seen === "opened" ? `Opened on ${where}.` : "Waiting for approval...", ui.interactive ? `expires in ${clock(deadline - Date.now())}` : ""); }
       // No long-poll on this server, or it answered at once with nothing new: wait like a plain RFC 8628 client.
       if (!d.algohash?.wait_max_ms || (!changed && Date.now() - asked < 500)) await sleep(interval * 1000);
     }
@@ -189,7 +239,7 @@ async function login(f: Flags): Promise<number> {
   if (end === "cancelled") return 130;
   if (end === "error") return die(ui, failure);
   if (end !== "approved" || !tokens) {
-    if (ui.interactive) { ui.collapse(); ui.bad(end === "denied" ? "Login denied on your phone" : "The code expired"); ui.note(end === "denied" ? "Nothing was shared with this terminal." : "Run algohash login again for a new code."); ui.blank(); }
+    if (ui.interactive) { ui.collapse(); ui.bad(end === "denied" ? `Login denied in your ${where}` : "The code expired"); ui.note(end === "denied" ? "Nothing was shared with this terminal." : "Run algohash login again for a new code."); ui.blank(); }
     else ui.line(end === "denied" ? "Denied." : "Expired. Run login again.");
     return end === "denied" ? 3 : 4;
   }
@@ -211,7 +261,7 @@ async function login(f: Flags): Promise<number> {
     ]);
     ui.blank();
     ui.note("Next");
-    ui.kv([[p.bold("algohash status"), p.dim("show this again")], [p.bold("algohash logout"), p.dim("disconnect this terminal")]]);
+    ui.kv([[p.bold("algohash setup"), p.dim("connect Claude Code, Codex, Cursor, Gemini CLI on this computer")], [p.bold("algohash status"), p.dim("show this again")], [p.bold("algohash logout"), p.dim("disconnect this terminal")]]);
     ui.blank();
   } else {
     ui.line("Approved.");
@@ -238,13 +288,15 @@ function needSession(ui: Screen): { session: Session; secret: Secret } | null {
   return { session, secret };
 }
 /** A token for `server` that is good for at least 2 more minutes. Refreshes (and saves) when needed. */
-async function freshToken(server: string, s: { session: Session; secret: Secret }): Promise<string> {
+async function freshToken(server: string, s: { session: Session; secret: Secret }, force = false): Promise<string> {
   const cur = s.secret.tokens[server];
   if (!cur) throw new AlgoHashError(`this login does not cover "${server}" (it covers ${Object.keys(s.secret.tokens).join(", ")})`, { code: "no_such_server" });
-  if (cur.expires_at - Date.now() > 120_000) return cur.access_token;
+  if (!force && cur.expires_at - Date.now() > 120_000) return cur.access_token;
   const t = await refreshTokens(s.session.base, s.secret.refresh_token);
   const secret = secretFrom(t, s.secret);
   saveLogin(sessionFrom(s.session.base, t, secret), secret, s.session.store);
+  s.session = loadSession() || s.session;
+  s.secret = secret;
   const next = secret.tokens[server];
   if (!next) throw new AlgoHashError(`"${server}" was disconnected for this terminal; run algohash login`, { code: "no_such_server" });
   return next.access_token;
@@ -293,7 +345,7 @@ async function logout(): Promise<number> {
 async function token(f: Flags, asHeaders: boolean): Promise<number> {
   const ui = new Screen(detectCaps(process.stderr));
   const server = f._[1];
-  if (!server) { process.stderr.write(`usage: algohash ${asHeaders ? "headers" : "token"} <studio|team>\n`); return 1; }
+  if (!server) { process.stderr.write(`usage: algohash ${asHeaders ? "headers" : "token"} <studio|team|voice>\n`); return 1; }
   const got = needSession(ui);
   if (!got) return 1;
   // A token on an interactive terminal ends up in scrollback and screen shares: refuse unless asked.
@@ -302,6 +354,58 @@ async function token(f: Flags, asHeaders: boolean): Promise<number> {
   try { tok = await freshToken(server, got); } catch (e) { process.stderr.write(`error: ${e instanceof Error ? e.message : e}\n`); return 1; }
   process.stdout.write(asHeaders ? JSON.stringify({ Authorization: `Bearer ${tok}` }) + "\n" : tok + "\n");
   return 0;
+}
+
+// One refresh at a time: two tool calls that both find the token stale must not both spend the refresh token.
+let refreshing: Promise<string> | null = null;
+async function mcp(f: Flags): Promise<number> {
+  const server = f._[1];
+  if (!server) { process.stderr.write("usage: algohash mcp <studio|team|voice>\n"); return 1; }
+  const session = loadSession();
+  const secret = session ? loadSecret(session) : null;
+  if (!session || !secret) { process.stderr.write("not signed in; run: algohash login\n"); return 1; }
+  const s = { session, secret };
+  const endpoint = secret.tokens[server]?.endpoint;
+  if (!endpoint) { process.stderr.write(`this login does not cover "${server}" (it covers ${Object.keys(secret.tokens).join(", ")}). Run: algohash login\n`); return 1; }
+  await runProxy({
+    endpoint,
+    token: async (force) => {
+      if (refreshing) return refreshing;
+      const cur = s.secret.tokens[server];
+      if (!force && cur && cur.expires_at - Date.now() > 120_000) return cur.access_token;
+      refreshing = freshToken(server, s, true).finally(() => { refreshing = null; });
+      return refreshing;
+    },
+  });
+  return 0;
+}
+
+async function setup(f: Flags): Promise<number> {
+  const ui = new Screen(detectCaps());
+  const session = loadSession();
+  const servers = session ? Object.keys(session.servers) : ALL_SERVERS;
+  if (f.print) { process.stdout.write(printable(servers)); return 0; }
+  const bad = f._.slice(1).filter((a) => !(AGENTS as readonly string[]).includes(a));
+  if (bad.length) { process.stderr.write(`unknown agent ${bad.join(", ")}. Agents: ${AGENTS.join(", ")}\n`); return 1; }
+  const named = f._.slice(1) as Agent[];
+  const list = named.length ? named : [...AGENTS];
+  const results = list.map((a) => setupAgent(a, servers, { named: named.includes(a), scope: f.scope }));
+  const done = results.filter((r) => r.ok);
+  if (ui.interactive) {
+    ui.header("setup", 6 + results.length);
+    for (const r of results) {
+      if (r.ok) ui.ok(`${r.agent}  ${ui.p.dim(r.where)}`);
+      else if (named.length || r.note !== "not installed here") ui.bad(`${r.agent}  ${ui.p.dim(r.note || "")}`);
+      else ui.note(`${r.agent}: ${r.note}`);
+    }
+    ui.blank();
+    ui.note(`Servers: ${serverNames(servers)}. Restart the agent to pick them up.`);
+    if (!session) ui.note("Not signed in yet: run algohash login.");
+    ui.blank();
+  } else {
+    for (const r of results) process.stdout.write(`${r.agent}: ${r.ok ? "ok " + r.where : "skipped (" + (r.note || "") + ")"}\n`);
+  }
+  return done.length || !named.length ? 0 : 1;
 }
 
 export async function run(argv: string[]): Promise<number> {
@@ -315,6 +419,8 @@ export async function run(argv: string[]): Promise<number> {
     if (cmd === "logout") return await logout();
     if (cmd === "token") return await token(f, false);
     if (cmd === "headers") return await token(f, true);
+    if (cmd === "mcp") return await mcp(f);
+    if (cmd === "setup") return await setup(f);
   } catch (e) {
     process.stderr.write(`error: ${e instanceof Error ? e.message : e}\n`);
     return 1;

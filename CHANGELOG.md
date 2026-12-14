@@ -2,6 +2,21 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.3.0 — 2026-12-14
+
+One command signs in every agent (TypeScript CLI; no API changes).
+
+- **Browser login, like `gcloud auth login`.** `algohash login` opens your default browser at the
+  approval page; approve with Face ID or Touch ID (passkey). Over SSH, in CI, on Linux without a
+  display or with `--no-browser` it keeps the phone flow (QR + link). `--qr` shows the QR in browser
+  mode too; `ALGOHASH_NO_BROWSER=1` turns the browser off.
+- **Voice MCP.** Login asks for Studio, Team and Voice. Accounts without Voice, and servers that
+  do not offer it yet, sign in to Studio and Team as before.
+- **`algohash mcp <server>`.** A stdio MCP server that forwards to AlgoHash with this login and
+  refreshes the token itself, for any agent that runs local MCP servers.
+- **`algohash setup`.** Adds the servers to Claude Code, Codex, Cursor and Gemini CLI on this
+  computer (or prints the block with `--print`). No key is written into agent configs.
+
 ## 0.2.1 — 2026-11-18
 
 Terminal login screen fixes (TypeScript CLI only; no API changes).
