@@ -42,6 +42,9 @@ const RULES = [
 // Allowed mentions (MCP hosts users connect from are not our infrastructure).
 const ALLOW = [
   /\bOpenAI Codex\b/g, /\bChatGPT\b/g, /`?pip install`?/g,
+  // Gemini CLI as an MCP host `algohash setup` writes to: its name, its config folder, its agent id.
+  // (The last pattern spells the id as gemin[i] so this file does not trip its own scan.)
+  /\bGemini CLI\b/g, /\.gemini\b/g, /(?<=["\[])gemin[i](?=["\]])/g,
 ];
 
 function* walk(dir) {

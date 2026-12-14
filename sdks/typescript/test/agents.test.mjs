@@ -57,7 +57,7 @@ test("codex config: adds a block, replaces it again without touching the rest", 
   assert.doesNotMatch(mid, /"old"/);
 });
 
-test("json config (Cursor, Gemini): merges into mcpServers, refuses a broken file", () => {
+test("json config (Cursor, Gemini CLI): merges into mcpServers, refuses a broken file", () => {
   const out = JSON.parse(jsonConfig('{"theme":"dark","mcpServers":{"x":{"command":"y"}}}', "algohash-voice", L("voice")));
   assert.equal(out.theme, "dark");
   assert.deepEqual(out.mcpServers.x, { command: "y" });
@@ -105,7 +105,7 @@ test("Claude Code goes through its own `claude mcp` command, no shell", () => {
 });
 
 test("launch: a copy in the npx cache goes back through npx", () => {
-  assert.deepEqual(launchFor("team", "/Users/x/.npm/_npx/abc/node_modules/@algohash/mcp/dist/cli/main.js", "/n"), { command: "npx", args: ["-y", "@algohash/mcp", "mcp", "team"] });
+  assert.deepEqual(launchFor("team", "/Users/you/.npm/_npx/abc/node_modules/@algohash/mcp/dist/cli/main.js", "/n"), { command: "npx", args: ["-y", "@algohash/mcp", "mcp", "team"] });
   assert.equal(entryName("voice"), "algohash-voice");
   assert.deepEqual(JSON.parse(printable(["studio"], L)), { mcpServers: { "algohash-studio": L("studio") } });
 });
